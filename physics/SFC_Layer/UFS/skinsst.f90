@@ -146,8 +146,8 @@ contains
 
     ! --- locals:
     integer :: i, n, loop
-    real :: alon, alat, virt, rho_air, rho_wat, pvap, tsq, piston, vel, &
-               vertdf, & ! vertical temperature difference
+    real :: alon, alat, virt, rho_air, rho_wat, pvap, tsq, piston, wgt, vel, &
+               temdif, & ! vertical temperature difference
                dfloss, & ! heat loss by downward diffusion
                nonsol    ! sum of nonsolar air-sea fluxes (pos.up)
                
@@ -172,19 +172,16 @@ contains
     real, parameter :: rad2deg = 57.2957795
     real, parameter :: dz      = 2.0        ! nominal z increment in diffusion eqn
     real, parameter :: dffus   = 1.43e-7    ! thermal diffusivity (m^2/sec)
-    real, parameter :: wipout  = 900.       ! relax.time (sec) for warm-lyr wipeout
+   !real, parameter :: wipout  =3600.       ! relax.time (sec) for warm-lyr wipeout
+    real, parameter :: wipout  =7200.       ! relax.time (sec) for warm-lyr wipeout
     real, parameter :: homog   = 8.         ! wind speed needed for homogenization
 
-    real(kind=kind_phys), parameter :: alon1=107.17, alat1=52.79
-    real(kind=kind_phys), parameter :: alon2=273.58, alat2=47.57
-
-    ! --- piston velocity: molecular diffusion when vel = 0.
-    ! --- piston vel. set to wipe out warm layer when vel > homog
-    !piston(vel) = dffus / dz + min(1., vel / homog)      * dz / wipout  ! linear
-     piston(vel) = dffus / dz + min(1., vel / homog)**1.5 * dz / wipout  ! non-linear
-    !piston(vel) = dffus / dz + min(1., vel / homog)**2   * dz / wipout  ! quadratic
+    real(kind=kind_phys), parameter :: alon1=240.39, alat1=1.22
+    real(kind=kind_phys), parameter :: alon2=80.78,  alat2=0.26
 
     doprint(alon, alat) = abs(testlon - alon) < small .and. abs(testlat - alat) < small
+
+    piston(vel,wgt) = (1.-wgt) * dffus / dz + wgt * dz / wipout
 
     if (iter > 1) return
 
@@ -196,17 +193,21 @@ contains
       if (wet(i)) then
         alon = xlon(i) * rad2deg
         alat = xlat(i) * rad2deg
+      ! wgt = min(1., wind(i)/homog)**1.5   ! non-linear
+        wgt = min(1., wind(i)/homog)**2     ! quadratic
 
-      if (doprint(alon,alat)) then
-        print 99,'entering skinsst_run   lon,lat=',alon,alat,             &
+      if (doprint(alon,alat) .or.  &
+       (abs(alon-alon1) < small .and. abs(alat-alat1) < small) .or. &
+       (abs(alon-alon2) < small .and. abs(alat-alat2) < small) ) then
+        print 99,'entering skinsst   lon,lat=',alon,alat,           &
        'temwat',temwat(i)-frz,           & ! lake water temperature
        'xtinct',xtinct(i),               & ! extinction coefficient
-       'hice',hice(i),                   & ! ice thickness
+    !  'hice',hice(i),                   & ! ice thickness
        'ocnfrac',oceanfrac(i),           & ! ocean fraction
        'stress',stress(i),               & ! wind stress (N/m^2)
        'sfcemis',sfcemis(i),             & ! sfc emissivity
        'wind',wind(i),                   & ! surface wind
-       'pstonE3',piston(wind(i))*1.e3,   & ! piston velocity
+       'pstonE3',piston(wind(i),wgt)*1.e3,& ! piston velocity
        'sfcnsw',sfcnsw(i),               & ! total sky net SW flx into ocean
        'dlwflx',dlwflx(i),               & ! absorbed downwelling LW flux
        'ulwflx',ulwflx(i),               & ! upwelling LW flux
@@ -219,10 +220,10 @@ contains
        'skinold',skinold(i)-frz,         & ! previous tskin
        'dcoolE2',dt_cool(i)*100.,        & ! previous dtcool
        'tsfco',tsfco(i)-frz                ! ocean top layer temperature
-        print '(5(a13,"=",l2))','lseaspray',lseaspray
+      ! print '(5(a13,"=",l2))','lseaspray',lseaspray
         if (oceanfrac(i)==0.) print '(2f7.2,a)',alon,alat,' is -lake- point'
       end if
- 99  format (/a,2f7.2/(15(a8,"=",f7.2)))
+ 99  format (/a,2f7.2,(15(a8,"=",f7.2)))
  98  format (/a,2f7.2/(4(a8,"=",es11.4)))
  97  format (/a,2f7.2/(4(a8,"=",f11.6)))
 
@@ -237,6 +238,8 @@ contains
         beta    =  dsigds(tsfco(i) - frz, sss) / rho_wat
         ustar   = sqrt(stress(i) / rho_air)       ! air friction velocity
 
+        temdif  = 0.
+        dfloss  = 0.
         if (skinold(i) == 0.) then              ! use skinold=0 as indicator for t=0
           frstrip   = .true.
           dt_cool(i)= 0.
@@ -244,8 +247,6 @@ contains
           temwat(i) = tsfco(i)                    ! lake temp
           xtinct(i) = kd_par(alon,alat)           ! from Son & Wang (2015)
           flxold(i) = 0.                          ! old heat flux over lake
-          vertdf  = 0.
-          dfloss  = 0.
 
           if (oceanfrac(i) == 0. ) then           ! lake points
             hice(i) = fice(i)*hice(i)
@@ -264,24 +265,19 @@ contains
         end if
 
         details = .false.
-
-        ! --- bypass warm layer calculation if tskin is below zero or less than tsfco
-        if (tskin(i) < frz .or. tskin(i) <= tsfco(i) - dt_cool(i)) then
-          tskin(i) = tsfco(i) - dt_cool(i)
-          dfloss   = 0.
-        else
-          ! --- surface cooling by downward heat diffusion
-          vertdf = tskin(i) + dt_cool(i) - tsfco(i)
-          dfloss = vertdf * timestep * piston(wind(i)) / dz
-
-          if (sfcnsw(i) <= 0.) dfloss = max(0.01, dfloss)
-          dfloss   = min(dfloss, vertdf)
+        ! --- surface cooling by downward heat diffusion
+        temdif = tskin(i) + dt_cool(i) - tsfco(i)
+        if (temdif > 0.) then
+          dfloss = temdif * timestep * piston(wind(i),wgt) / dz
+          ! --- at night,make sure tskin reaches tsfdo in a finite time
+          if (sfcnsw(i) <= 0.) dfloss = max(0.001, dfloss)
+          dfloss   = min(dfloss, temdif)
           tskin(i) = tskin(i) - dfloss
-        end if
+        end if                                  ! temdif > 0
 
+        ! --- evaluate warm-layer increment
         dt_warm(i) = 0.
         if (sfcnsw(i) > 0.) then               ! daytime
-          ! --- evaluate warm-layer increment
           dt_warm(i) = sfcnsw(i) * timestep * xtinct(i) / (rho_wat * spcifh)
           tskin(i)   = tskin(i) + dt_warm(i)      ! dt_warm is cumulative
         end if
@@ -359,28 +355,6 @@ contains
                       temwat(i), lakedepth(i), alon, alat, doprint(alon,alat))
           tsfco(i) = temwat(i)
 
-       !  if ((hice(i) >  0. .and. hice_old == 0.) .or.              &
-       !      (hice(i) == 0. .and. hice_old >  0.))                  &
-       !    print 90, 'lakeice change lon,lat=', alon, alat,         &
-       !         'hice_old', hice_old,                               &
-       !         'hice', hice(i),                                    &
-       !         'temwat', temwat(i) - frz,                          &
-       !         'tskin', tskin(i) - frz,                            &
-       !         'tisfc', tisfc(i) - frz,                            &
-       !         'islmsk', islmsk(i),                                &
-       !         'wet', wet(i),                                      &
-       !         'icy', icy(i)
-90        format (/a,2f7.2,5(a8,"=",f9.4),a8,"=",i2,2(a8,"=",l2))
-
-       !  if ((abs(alon-alon1) < small .and. abs(alat-alat1) < small) .or. &
-       !      (abs(alon-alon2) < small .and. abs(alat-alat2) < small))     &
-       !    print 91,'qq1 skin  lon,lat=', alon, alat,                     &
-       !    'hice',hice(i),                                                &
-       !    'hice_o',hice_old,                                             &
-       !    'fice',fice(i),                                                &
-       !    'islmsk',islmsk(i)
-91        format (/a,2f7.2,3(a8,"=",f9.4),a8,"=",i2)
-
           flag_lakefreeze(i) = .false.
           if (hice_old == 0. .and. hice(i) > 0.) then ! new ice
             hice(i) = max(hice(i), hice_min)
@@ -390,7 +364,7 @@ contains
           end if
 
           if (hice_old > 0. ) then
-                  if (hice(i)  >= hice_min) then ! no change in hice if icy both bef & aft
+            if (hice(i)  >= hice_min) then ! no change in hice if icy both bef & aft
               hice(i) = hice_old
             else ! melting
               hice(i) = 0.
@@ -411,14 +385,6 @@ contains
             islmsk_cice(i) = 0
             icy(i)         = .false.
           end if
-         
-         !  if ((abs(alon-alon1) < small .and. abs(alat-alat1) < small) .or. &
-         !    (abs(alon-alon2) < small .and. abs(alat-alat2) < small))       &
-         !  print 91,'qq2 skin  lon,lat=', alon, alat,                       &
-         !  'hice',hice(i),                                                  &
-         !  'hice_o',hice_old,                                               &
-         !  'fice',fice(i),                                                  &
-         !  'islmsk',islmsk(i)
         end if ! enloan
 
         skinold(i) = tskin(i)
@@ -455,22 +421,24 @@ contains
           hflx(i) = hflx(i) + bets * hflxs - ptem * evaps
         endif
 
-        if (doprint(alon,alat))                                           &
-        print 99,'exiting skinsst_run   lon,lat=',alon,alat,              &
-        'virt',virt-frz,                  & ! virtual air temp
-        'rho_air',rho_air,                & ! air density
-        'pvap',pvap,                      & ! satur. vapor pressure (mb)
-        'qsat',qsat(i),                   & ! satur. specif.humidity
-        'hflx',hflx(i),                   & ! sensible heat flux
-        'evap',evap(i),                   & ! latent heat flux
-        'nonsol',nonsol,                  & ! net non-solar surface flux
+        if (doprint(alon,alat) .or.  &
+       (abs(alon-alon1) < small .and. abs(alat-alat1) < small) .or. &
+       (abs(alon-alon2) < small .and. abs(alat-alat2) < small) )    &
+        print 99,'exiting skinsst   lon,lat=',alon,alat,            &
+     !  'virt',virt-frz,                  & ! virtual air temp
+     !  'rho_air',rho_air,                & ! air density
+     !  'pvap',pvap,                      & ! satur. vapor pressure (mb)
+     !  'qsat',qsat(i),                   & ! satur. specif.humidity
+     !  'hflx',hflx(i),                   & ! sensible heat flux
+     !  'evap',evap(i),                   & ! latent heat flux
+     !  'nonsol',nonsol,                  & ! net non-solar surface flux
         'sfcnsw',sfcnsw(i),               & ! net solar surface flux
         'ulwflx',ulwflx(i),               & ! upwelling LW flux
         'dwarmE2',dt_warm(i)*100.,        & ! temperature increment due to SW
         'dcoolE2',dt_cool(i)*100.,        & ! cool-skin temperature correction
         'tskin',tskin(i)-frz,             & ! skin temperature
-        'vertdE2',vertdf*100.,            & ! difference tskin - tsfco
-        'dflossE2',dfloss*100.,           & ! heat loss by dnwd diffusion
+        'tdifE2',temdif*100.,             & ! difference tskin - tsfco
+        'lossE2',dfloss*100.,             & ! heat loss by dnwd diffusion
         'tsfco',tsfco(i)-frz                ! ocean top layer temperature
 
         ! --- save (tskin - top layer T) for diagnostic purposes
@@ -729,10 +697,7 @@ subroutine get_testpt(testlon, testlat)
   ! --- define test point for detailed diagnostic
   implicit none
   real, intent(out) :: testlon, testlat
-
-  ! Initialize to dummy values since original test points were removed
-  testlon = -999.0
-  testlat = -999.0
+   testlon = -999.0;  testlat = -999.0
 
 !  testlon = 279.12 ; testlat = 42.00  ! high-lat lake
 !  testlon = 273.58 ; testlat = 47.57  ! high-lat lake
@@ -753,8 +718,9 @@ subroutine get_testpt(testlon, testlat)
 !  testlon =   0.84 ; testlat =-15.63
 !  testlon = 233.41 ; testlat = 43.47
 !  testlon =  80.65 ; testlat =  0.13  ! c384
-!  testlon =  80.78 ; testlat =  0.26  ! c192
 !  testlon =  52.25 ; testlat = 38.27  ! lake c192
+!  testlon = 240.39 ; testlat =  1.22  ! c192 tst
+   testlon =  80.78 ; testlat =  0.26  ! c192
 
 !  print '(a,2f8.2)','(get_testpt) set test point location',testlon,testlat
 
@@ -1153,7 +1119,7 @@ subroutine get_testpt(testlon, testlat)
    i=max(1.,min(360.,deglon+1.))
    j=max(-89.5,min(89.5,deglat))+91.
 
-   kd_par = exp((float(ipar(i,j))-aa)/bb) * 7.
+   kd_par = exp((float(ipar(i,j))-aa)/bb) * 2.
 
    return
    end function kd_par
