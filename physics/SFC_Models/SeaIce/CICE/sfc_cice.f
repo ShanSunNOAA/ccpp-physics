@@ -25,7 +25,7 @@
      &     ( im, cplflx, hvap, cp, rvrdm1, rd,                          &
      &       t1, q1, cm, ch, prsl1,                                     &
      &       wind, flag_cice, flag_iter, dqsfc, dtsfc,                  &
-     &       dusfc, dvsfc, snowd,                                       &
+     &       dusfc, dvsfc, snowd, islmsk,                               &
 !  ---  outputs:
      &       qsurf, cmm, chh, evap, hflx, stress, weasd, snwdph, ep,    &
      &       errmsg, errflg
@@ -96,6 +96,7 @@
       real (kind=kind_phys), dimension(:), intent(in) ::                &
      &       dqsfc, dtsfc, dusfc, dvsfc
       logical, dimension(:), intent(in) :: flag_cice, flag_iter
+      integer, dimension(:), intent(in)  :: islmsk
 
 !  ---  outputs:
       real (kind=kind_phys), dimension(:), intent(inout) :: qsurf,      &
@@ -124,7 +125,7 @@
       elocp = hvap/cp
 !
       do i = 1, im
-        if (flag_cice(i) .and. flag_iter(i)) then
+        if ((flag_cice(i) .or. islmsk(i)==2) .and. flag_iter(i)) then
 
           rho    = prsl1(i)                                             &
      &      / (rd * t1(i) * (one + rvrdm1*max(q1(i), 1.0e-8_kind_phys)))

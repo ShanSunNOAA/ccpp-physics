@@ -230,6 +230,7 @@ contains
           else
             tsfcl(i) = tisfc(i)           ! over ice
           endif
+        if (.not. cplflx) then
           if (wet(i)) then
             tsfco(i) = tsfc_wat(i)       ! over lake or ocean when uncoupled
           elseif (icy(i)) then
@@ -244,6 +245,7 @@ contains
           else
             tisfc(i) = tsfcl(i)       ! over land
           endif
+        end if 
                                                   ! for coupled model ocean will replace this
 !         endif
 
